@@ -13,7 +13,7 @@ Every judgement comes from real Pollinations embeddings.
 - **Play:** https://between-two-words.vercel.app
 - **Source:** https://github.com/GekkeTovie/between-two-words
 - **Quest:** https://github.com/pollinations/pollinations/issues/23936
-- Built by [GekkeTovie](https://github.com/GekkeTovie). MIT licence.
+- Built by [GekkeTovie](https://github.com/GekkeTovie) · [tovie.it.com](https://tovie.it.com). MIT licence.
 
 ![Between Two Words final map on desktop](docs/screenshots/desktop.jpg)
 

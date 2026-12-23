@@ -523,7 +523,8 @@ score   = round(100 · (bridge − 0.35) / (0.62 − 0.35))`}
             <p className="footer-brand">Between Two Words</p>
             <p>
               A daily map game played with embeddings for Pollinations quest{' '}
-              <a href={QUEST_URL}>#23936</a>. Built by <a href="https://github.com/GekkeTovie">GekkeTovie</a>. MIT licence.
+              <a href={QUEST_URL}>#23936</a>. Built by <a href="https://github.com/GekkeTovie" target="_blank" rel="noopener noreferrer">GekkeTovie</a>{' '}
+              · <a href="https://tovie.it.com" target="_blank" rel="noopener noreferrer">tovie.it.com</a>. MIT licence.
             </p>
           </div>
           <div>
