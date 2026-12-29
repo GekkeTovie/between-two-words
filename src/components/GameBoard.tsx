@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { DayMap } from '../engine/deck';
 import { DIFFICULTY_LABEL, MAP_STEPS, TEMPERATURE_COPY } from '../data/content';
+import { clearDraft, loadDraft, saveDraft } from '../engine/oauth';
 import {
   BRIDGE_TRIES,
   BURIED_TRIES,
@@ -41,14 +42,26 @@ function bridgeSummary(guess: BridgeGuess, bestWord: string | null): string {
 }
 
 export function GameBoard({ day, dateKey, progress, ready, busy, error, notice, onBridgeGuess, onBuriedGuess, onAdvance, onRetry }: Props) {
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => loadDraft() ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
   const currentBridge = progress.bridges[progress.currentBridge];
   const currentStep = progress.phase === 'bridge' ? progress.currentBridge : progress.phase === 'buried' ? 3 : 4;
+  const stepKey = `${progress.phase}:${currentStep}`;
+  const lastStepRef = useRef(stepKey);
 
+  // Clear the typed word only when the round really changes, so a draft survives sign-out and re-login.
   useEffect(() => {
+    if (lastStepRef.current === stepKey) return;
+    lastStepRef.current = stepKey;
     setText('');
-  }, [currentStep, progress.phase]);
+    clearDraft();
+  }, [stepKey]);
+
+  function updateText(value: string) {
+    setText(value);
+    if (value) saveDraft(value);
+    else clearDraft();
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -57,6 +70,7 @@ export function GameBoard({ day, dateKey, progress, ready, busy, error, notice, 
     const clear = progress.phase === 'bridge' ? await onBridgeGuess(text) : await onBuriedGuess(text);
     if (clear) {
       setText('');
+      clearDraft();
       inputRef.current?.focus();
     }
   }
@@ -135,7 +149,7 @@ export function GameBoard({ day, dateKey, progress, ready, busy, error, notice, 
                   className="guess-input"
                   type="text"
                   value={text}
-                  onChange={(event) => setText(event.target.value)}
+                  onChange={(event) => updateText(event.target.value)}
                   placeholder="one word, or up to three short words"
                   autoComplete="off"
                   autoCapitalize="none"
@@ -216,7 +230,7 @@ export function GameBoard({ day, dateKey, progress, ready, busy, error, notice, 
                   className="guess-input"
                   type="text"
                   value={text}
-                  onChange={(event) => setText(event.target.value)}
+                  onChange={(event) => updateText(event.target.value)}
                   placeholder="type a word to dig"
                   autoComplete="off"
                   autoCapitalize="none"
