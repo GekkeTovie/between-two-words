@@ -111,7 +111,7 @@ function hashDim(word) {
 }
 
 function createStub() {
-  const state = { round: 0, calls: [], unexpected: [] };
+  const state = { round: 0, calls: [], unexpected: [], unauthorized: false };
   const vectorFor = (word) => {
     if (wordDims.has(word)) return unit(wordDims.get(word));
     if (state.round >= 3) {
@@ -159,6 +159,13 @@ function createStub() {
       model: body.model,
       authorization: request.headers()['authorization'] ?? '',
     });
+    if (state.unauthorized) {
+      return route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ success: false, error: { message: 'A valid API key is required.' } }),
+      });
+    }
     const data = input.map((word, index) => ({ object: 'embedding', index, embedding: vectorFor(word) }));
     return route.fulfill({
       status: 200,
@@ -524,6 +531,113 @@ async function runSignedInMobile(browser, base) {
   await context.close();
 }
 
+// ---------- Expired sign-in (401): clear session, keep progress, re-login resumes ----------
+
+async function runSessionExpired(browser, base) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const stub = createStub();
+  await context.route('https://gen.pollinations.ai/**', stub.handler);
+  await context.addInitScript(() => {
+    try {
+      if (sessionStorage.getItem('btw_seeded_v1')) return;
+      sessionStorage.setItem('btw_seeded_v1', '1');
+      sessionStorage.setItem('btw_auth_v1', JSON.stringify({ token: 'sk_test_smoke_token', expiresAt: Date.now() + 3_600_000, user: { name: 'Smoke Tester' } }));
+    } catch {
+      // ignore
+    }
+  });
+  const authorizeUrls = [];
+  await context.route('https://enter.pollinations.ai/**', async (route) => {
+    const request = route.request();
+    const url = request.url();
+    if (url.startsWith('https://enter.pollinations.ai/authorize')) {
+      authorizeUrls.push(url);
+      return route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>Pollinations consent (smoke stub)</body></html>' });
+    }
+    if (url.endsWith('/api/oauth/token')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ access_token: 'sk_relogin_token', token_type: 'Bearer', expires_in: 3600 }) });
+    }
+    if (url.endsWith('/api/oauth/userinfo')) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Smoke Tester', preferred_username: 'smoke' }) });
+    }
+    return route.abort();
+  });
+  const page = await context.newPage();
+  const errors = { console: [], page: [] };
+  attachErrorCapture(page, errors);
+  await page.goto(base, { waitUntil: 'networkidle' });
+  await page.locator('.round').waitFor({ timeout: 15000 });
+  await page.locator('.map-loading').waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+
+  // Cross bridge 1, then place one real guess on bridge 2 so there is progress to keep.
+  stub.state.round = 0;
+  await submitGuess(page, 'ridgeone');
+  await page.locator('.result-card').waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: 'Next: bridge 2 of 3' }).click();
+  stub.state.round = 1;
+  await submitGuess(page, 'banktwo');
+  await page.locator('.guess').first().waitFor({ timeout: 15000 });
+  check('[401] progress exists before expiry: bridge 2 with one guess', (await page.locator('.pips-label').textContent()).includes('4 of 5 tries left'));
+
+  // Pollinations now answers 401 (expired token). The player types a word and submits.
+  stub.state.unauthorized = true;
+  await page.locator('.guess-input').fill('ridgetwo');
+  await page.getByRole('button', { name: 'Place on the map' }).click();
+  const expiredBanner = page.locator('.session-expired');
+  await expiredBanner.waitFor({ timeout: 15000 });
+  const bannerText = await expiredBanner.textContent();
+  check('[401] expired sign-in banner is shown with the clear message', bannerText.includes('session has expired') && bannerText.includes('Sign in again'), bannerText);
+  check('[401] banner offers a Sign in again button', (await expiredBanner.getByRole('button', { name: 'Sign in again' }).count()) === 1);
+  const storedAfter = await page.evaluate(() => ({
+    auth: sessionStorage.getItem('btw_auth_v1'),
+    day: JSON.parse(localStorage.getItem('btw_day_v1') ?? 'null'),
+  }));
+  check('[401] stored session and token are cleared', storedAfter.auth === null, String(storedAfter.auth));
+  check('[401] board is hidden and header offers Sign in', (await page.locator('#board').count()) === 0 && (await page.locator('.session').getByRole('button', { name: 'Sign in with Pollinations' }).count()) === 1);
+  check(
+    '[401] saved map keeps bridge 2 and its one guess',
+    storedAfter.day?.currentBridge === 1 && storedAfter.day?.bridges?.[1]?.guesses?.length === 1 && storedAfter.day?.bridges?.[1]?.guesses?.[0]?.word === 'banktwo',
+    JSON.stringify(storedAfter.day?.bridges?.[1]?.guesses),
+  );
+  await overflowCheck(page, 'desktop session expired', check);
+  await saveJpeg(page, 'desktop-session-expired.jpg');
+
+  // Sign in again through the real authorize redirect and callback.
+  await expiredBanner.getByRole('button', { name: 'Sign in again' }).click();
+  await page.waitForURL(/enter\.pollinations\.ai/, { timeout: 10000 }).catch(() => {});
+  const authUrl = authorizeUrls.at(-1);
+  check('[401] Sign in again opens the Pollinations authorize screen', Boolean(authUrl) && authUrl.startsWith('https://enter.pollinations.ai/authorize?'), authUrl ?? 'no url');
+  const state = authUrl ? new URL(authUrl).searchParams.get('state') : null;
+  // The callback loads the app fresh, like the real redirect back from Pollinations.
+  stub.state.unauthorized = false;
+  await page.goto(`${base}/?code=relogin_code&state=${encodeURIComponent(state ?? '')}`, { waitUntil: 'networkidle' });
+  await page.locator('.round').waitFor({ timeout: 15000 });
+  await page.locator('.map-loading').waitFor({ state: 'detached', timeout: 15000 }).catch(() => {});
+  const reloginAuth = await page.evaluate(() => JSON.parse(sessionStorage.getItem('btw_auth_v1') ?? 'null'));
+  check('[401] re-login stores the new session token', reloginAuth?.token === 'sk_relogin_token', reloginAuth?.token ?? 'none');
+  check('[401] expired banner is gone after re-login', (await page.locator('.session-expired').count()) === 0);
+  check(
+    '[401] player resumes on Bridge 2 with the earlier guess intact',
+    (await page.locator('#board-title').textContent()).includes('Bridge 2 of 3') &&
+      (await page.locator('.guess').first().textContent()).includes('banktwo') &&
+      (await page.locator('.pips-label').textContent()).includes('4 of 5 tries left'),
+  );
+  check('[401] typed word draft survives the re-login', (await page.locator('.guess-input').inputValue()) === 'ridgetwo', await page.locator('.guess-input').inputValue());
+
+  // The player can keep playing with the new token.
+  await page.getByRole('button', { name: 'Place on the map' }).click();
+  await page.locator('.result-card').waitFor({ timeout: 15000 });
+  const resumed = await page.locator('.result-card').textContent();
+  check('[401] player continues playing after re-login', resumed.includes('Bridge crossed') && resumed.includes('100 / 100') && resumed.includes('2 tries'), resumed);
+  const lastCall = stub.state.calls.at(-1);
+  check('[401] requests after re-login use the new bearer token', Boolean(lastCall) && lastCall.authorization === 'Bearer sk_relogin_token' && lastCall.input.join(',') === 'ridgetwo', lastCall?.authorization ?? 'none');
+  // Chromium logs the simulated 401 response itself; no app error is expected on top of it.
+  const unexpectedConsole = errors.console.filter((message) => !/status of 401/.test(message));
+  check('[401] no unexpected console errors', unexpectedConsole.length === 0, unexpectedConsole.join(' | '));
+  check('[401] zero page errors', errors.page.length === 0, errors.page.join(' | '));
+  await context.close();
+}
+
 // ---------- Live probes (informational) ----------
 
 async function runLiveProbes() {
@@ -583,6 +697,7 @@ async function main() {
     await runSignedOutMobile(browser, base);
     await runSignedInDesktop(browser, base);
     await runSignedInMobile(browser, base);
+    await runSessionExpired(browser, base);
     liveProbes = await runLiveProbes();
   } catch (error) {
     console.error('E2E ERROR', error);
