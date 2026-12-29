@@ -30,6 +30,7 @@ import {
 import type { BridgeGuess, DayProgress } from './engine/game';
 import { beginSignIn, clearAuth, getAuth } from './engine/oauth';
 import type { AuthSession, SignInOutcome } from './engine/oauth';
+import { SESSION_EXPIRED_MESSAGE, clearSessionOnUnauthorized } from './engine/session';
 import { EMPTY_STATS, recordResult } from './engine/stats';
 import type { Stats } from './engine/stats';
 import { loadDay, loadStats, saveDay, saveStats } from './engine/storage';
@@ -90,6 +91,7 @@ export default function App({ initialAuth, signInOutcome }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
   const [signInError, setSignInError] = useState<string | null>(signInOutcome?.error ?? null);
   const [signInBusy, setSignInBusy] = useState(false);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const cacheRef = useRef<VectorCache>(readVectorCache());
   const preparingRef = useRef(false);
 
@@ -107,6 +109,7 @@ export default function App({ initialAuth, signInOutcome }: Props) {
       setProgress(null);
       return;
     }
+    setSessionExpired(false);
     setProgress((current) => {
       if (current) return current;
       return loadDay(dateKey) ?? createDayProgress(pickDay(dateKey), dateKey);
@@ -126,6 +129,7 @@ export default function App({ initialAuth, signInOutcome }: Props) {
         writeVectorCache(result.cache);
         setVectorsReady(true);
       } catch (err) {
+        if (handleAuthFailure(err)) return;
         setError(messageFor(err));
         setVectorsReady(false);
       } finally {
@@ -163,9 +167,20 @@ export default function App({ initialAuth, signInOutcome }: Props) {
     }
   }
 
+  /** A 401 means the stored sign-in is dead: clear it, tell the player, keep the saved map. */
+  function handleAuthFailure(err: unknown): boolean {
+    if (!clearSessionOnUnauthorized(err)) return false;
+    setAuth(null);
+    setSessionExpired(true);
+    setError(null);
+    setNotice(null);
+    return true;
+  }
+
   function handleSignOut() {
     clearAuth();
     setAuth(null);
+    setSessionExpired(false);
     setProgress(null);
     setVectorsReady(false);
     setError(null);
@@ -202,6 +217,7 @@ export default function App({ initialAuth, signInOutcome }: Props) {
       setProgress((current) => (current ? applyBridgeGuess(current, check.word, measurement) : current));
       return true;
     } catch (err) {
+      if (handleAuthFailure(err)) return false;
       setError(messageFor(err));
       return false;
     } finally {
@@ -236,6 +252,7 @@ export default function App({ initialAuth, signInOutcome }: Props) {
       setProgress((current) => (current ? applyBuriedGuess(current, check.word, similarity, secret) : current));
       return true;
     } catch (err) {
+      if (handleAuthFailure(err)) return false;
       setError(messageFor(err));
       return false;
     } finally {
@@ -293,6 +310,15 @@ export default function App({ initialAuth, signInOutcome }: Props) {
       {signInOutcome?.error && (
         <div className="banner banner-error banner-top" role="alert">
           <p>{signInOutcome.error}</p>
+        </div>
+      )}
+
+      {sessionExpired && !auth && (
+        <div className="banner banner-error banner-top session-expired" role="alert">
+          <p>{SESSION_EXPIRED_MESSAGE}</p>
+          <button type="button" className="btn btn-primary btn-small" onClick={handleSignIn} disabled={signInBusy}>
+            {signInBusy ? 'Opening…' : 'Sign in again'}
+          </button>
         </div>
       )}
 
